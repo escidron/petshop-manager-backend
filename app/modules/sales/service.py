@@ -1,26 +1,14 @@
 from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
-from datetime import datetime, timezone, timedelta
 from typing import List, Optional
+
 from fastapi import HTTPException
 from sqlalchemy import or_, func
 from sqlalchemy.orm import Session, selectinload
 
-from .models import Sale, SaleItem, Comanda, ComandaItem
-from .schemas import SaleCreate, ComandaSaveRequest, SalePaymentCreate
-from .repository import SalesRepository
-from app.modules.products.service import ProductService
-from app.modules.appointments.service import AppointmentService
-from app.modules.packages.service import PackageService
-from app.modules.client_packages.service import ClientPackageService
-from app.modules.client_packages.schemas import ClientPackageSellRequest
-from app.modules.commissions.service import CommissionService
-
-from app.modules.tenants.models import Tenant
-from app.modules.clients.models import Client
-from app.modules.tenant_services.models import Service
-from app.modules.cash_register.repository import CashRegisterRepository
-from app.modules.cash_register.models import CashMovement
 from app.modules.appointments.models import (
     Appointment,
     AppointmentItem,
@@ -31,12 +19,28 @@ from app.modules.appointments.models import (
     AppointmentStatus,
 )
 from app.modules.appointments.schemas import AppointmentResponse
+from app.modules.appointments.service import AppointmentService
+from app.modules.cash_register.models import CashMovement
+from app.modules.cash_register.repository import CashRegisterRepository
 from app.modules.client_packages.models import (
     ClientPackage,
     ClientPackageCredit,
     ClientPackageUsage,
 )
+from app.modules.client_packages.schemas import ClientPackageSellRequest
+from app.modules.client_packages.service import ClientPackageService
+from app.modules.clients.models import Client
 from app.modules.commissions.models import CommissionEntry
+from app.modules.commissions.service import CommissionService
+from app.modules.daycare.models import DaycarePackage, DaycareStay, DaycareStayStatus
+from app.modules.packages.service import PackageService
+from app.modules.products.service import ProductService
+from app.modules.tenant_services.models import Service
+from app.modules.tenants.models import Tenant
+from app.utils.timezone import BRAZIL_TZ, get_brazil_today
+from .models import Sale, SaleItem, Comanda, ComandaItem
+from .repository import SalesRepository
+from .schemas import SaleCreate, ComandaSaveRequest, SalePaymentCreate
 
 class SalesService:
     def __init__(self):
@@ -237,6 +241,14 @@ class SalesService:
                             ),
                             is_paid=True, # Vendido no PDV já é pago
                         )
+            elif getattr(item, "daycare_package_id", None) and item.pet_ids and data.client_id:
+                self._create_daycare_stays_for_pos_package(
+                    db=db,
+                    tenant_id=tenant_id,
+                    client_id=data.client_id,
+                    sale=sale,
+                    item=item,
+                )
 
         # 4. Generate commission entries for items with employee_id
         for item in sale.items:
@@ -317,6 +329,107 @@ class SalesService:
                 pass
 
         return sale
+
+    def _create_daycare_stays_for_pos_package(
+        self,
+        db: Session,
+        tenant_id: int,
+        client_id: int,
+        sale: Sale,
+        item,
+    ) -> None:
+        pkg_id = getattr(item, "daycare_package_id", None) or item.item_id
+        daycare_pkg = (
+            db.query(DaycarePackage)
+            .filter(
+                DaycarePackage.id == pkg_id,
+                DaycarePackage.tenant_id == tenant_id,
+            )
+            .first()
+        )
+        if not daycare_pkg:
+            return
+
+        start_date_str = getattr(item, "daycare_start_date", None)
+        if start_date_str:
+            try:
+                base_date = date.fromisoformat(str(start_date_str)[:10])
+            except ValueError:
+                base_date = get_brazil_today()
+        else:
+            base_date = get_brazil_today()
+
+        base_start = datetime(
+            base_date.year, base_date.month, base_date.day, 8, 0, 0, tzinfo=BRAZIL_TZ
+        )
+        base_end = datetime(
+            base_date.year, base_date.month, base_date.day, 18, 0, 0, tzinfo=BRAZIL_TZ
+        )
+        duration = base_end - base_start
+
+        weekdays = getattr(item, "daycare_weekdays", None) or []
+        offsets_days: list[int] = [0]
+        recurrence_id: str | None = None
+        recurrence_rule: dict | None = None
+
+        if weekdays and len(weekdays) > 0:
+            selected_weekdays = set(int(w) for w in weekdays)
+            weeks = 4
+            max_total = weeks * len(selected_weekdays)
+            offsets_days = []
+            d_offset = 0
+            while len(offsets_days) < max_total and d_offset < (weeks * 7):
+                candidate = base_start + timedelta(days=d_offset)
+                js_day = (candidate.weekday() + 1) % 7
+                if js_day in selected_weekdays:
+                    offsets_days.append(d_offset)
+                d_offset += 1
+            if not offsets_days:
+                offsets_days = [0]
+            recurrence_id = str(uuid.uuid4())
+            recurrence_rule = {
+                "weekdays": sorted(list(selected_weekdays)),
+                "weeks_count": weeks,
+                "is_continuous": True,
+                "entry_time": "08:00",
+                "exit_time": "18:00",
+            }
+        elif not daycare_pkg.is_monthly and daycare_pkg.days_quantity and daycare_pkg.days_quantity > 1:
+            count = min(max(daycare_pkg.days_quantity, 1), 60)
+            offsets_days = []
+            d_offset = 0
+            while len(offsets_days) < count:
+                candidate = base_start + timedelta(days=d_offset)
+                if candidate.weekday() < 5:
+                    offsets_days.append(d_offset)
+                d_offset += 1
+
+        for pet_id in item.pet_ids or []:
+            pet_rec_id = str(uuid.uuid4()) if recurrence_id else None
+            for day_offset in offsets_days:
+                cur_start = base_start + timedelta(days=day_offset)
+                cur_end = cur_start + duration
+                stay = DaycareStay(
+                    tenant_id=tenant_id,
+                    client_id=client_id,
+                    pet_id=pet_id,
+                    modality_id=None,
+                    package_id=daycare_pkg.id,
+                    service_id=None,
+                    stay_type="daily",
+                    quantity=1,
+                    unit_price_cents=0,
+                    total_price_cents=0,
+                    covered_quantity=1,
+                    comanda_id=sale.comanda_id,
+                    sale_id=sale.id,
+                    scheduled_start_at=cur_start,
+                    scheduled_end_at=cur_end,
+                    status=DaycareStayStatus.PENDING.value,
+                    recurrence_id=pet_rec_id,
+                    recurrence_rule=recurrence_rule,
+                )
+                db.add(stay)
 
     def get_sale(self, db: Session, tenant_id: int, sale_id: int) -> Sale:
         sale = self.repository.get(db, tenant_id, sale_id)

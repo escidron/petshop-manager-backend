@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.cash_register.models import CashSession
 from app.modules.clients.models import Client
+from app.modules.daycare.models import DaycareStay
 from app.modules.daycare.schemas import DaycarePackageCreate
 from app.modules.daycare.service import DaycareService
 from app.modules.employees.models import Employee
@@ -20,6 +21,7 @@ from app.modules.sales.schemas import (
     SaleItemCreate,
     SalePaymentCreate,
 )
+from app.modules.sales.service import SalesService
 from app.modules.tenant_services.models import Service
 
 
@@ -535,4 +537,73 @@ def test_pos_startup_includes_daycare_packages_and_preserves_packages(
     assert matched.price_cents == 45000
     assert matched.is_monthly is True
     assert matched.frequency == 3
+
+
+def test_pos_sale_of_daycare_package_creates_monthly_stays(
+    db: Session,
+    tenant_id: int,
+    test_client: Client,
+    test_pet: Pet,
+    active_cash_session: CashSession,
+):
+    """Garante que vender um pacote de creche no Caixa cria automaticamente os agendamentos das 4 semanas na Creche vinculados à venda."""
+    daycare_service = DaycareService()
+    daycare_pkg = daycare_service.create_package(
+        db,
+        tenant_id,
+        DaycarePackageCreate(
+            name="Creche Mensal 2x",
+            price_cents=32000,
+            is_monthly=True,
+            frequency=2,
+            is_active=True,
+        ),
+    )
+
+    sales_service = SalesService()
+    sale_payload = SaleCreate(
+        client_id=test_client.id,
+        total_amount=320.0,
+        discount_amount=0.0,
+        payment_method="pix",
+        cash_register_id=active_cash_session.cash_register_id,
+        items=[
+            SaleItemCreate(
+                item_type="service",
+                item_id=daycare_pkg.id,
+                name=f"Pacote Creche ({daycare_pkg.name}) - {test_pet.name} (Início: 02/11)",
+                quantity=1.0,
+                unit_price=320.0,
+                subtotal=320.0,
+                pet_ids=[test_pet.id],
+                daycare_package_id=daycare_pkg.id,
+                daycare_start_date="2026-11-02",
+                daycare_weekdays=[1, 3],  # Seg e Qua -> 2x por semana * 4 semanas = 8 estadias
+            )
+        ],
+    )
+
+    sale = sales_service.create_sale(db, tenant_id, sale_payload)
+    assert sale.id is not None
+
+    stays = (
+        db.query(DaycareStay)
+        .filter(
+            DaycareStay.tenant_id == tenant_id,
+            DaycareStay.client_id == test_client.id,
+            DaycareStay.pet_id == test_pet.id,
+            DaycareStay.package_id == daycare_pkg.id,
+            DaycareStay.sale_id == sale.id,
+        )
+        .order_by(DaycareStay.scheduled_start_at.asc())
+        .all()
+    )
+
+    assert len(stays) == 8
+    assert all(s.covered_quantity == 1 for s in stays)
+    assert all(s.total_price_cents == 0 for s in stays)
+    assert stays[0].recurrence_rule is not None
+    assert stays[0].recurrence_rule.get("weekdays") == [1, 3]
+    assert stays[0].recurrence_rule.get("weeks_count") == 4
+
 

@@ -32,6 +32,9 @@ class SaleItemBase(BaseModel):
 class SaleItemCreate(SaleItemBase):
     pet_ids: list[int] | None = None
     client_package_id_to_pay: int | None = None
+    daycare_package_id: int | None = None
+    daycare_start_date: str | None = None
+    daycare_weekdays: list[int] | None = None
 
 class SaleItemResponse(SaleItemBase):
     id: int
@@ -109,6 +112,9 @@ class ComandaItemBase(BaseModel):
     appointment_id: int | None = None
     unit: str = "UN"
     appointment_date: datetime | None = None
+    daycare_package_id: int | None = None
+    daycare_start_date: str | None = None
+    daycare_weekdays: list[int] | None = None
 
 class ComandaItemCreate(ComandaItemBase):
     pass
