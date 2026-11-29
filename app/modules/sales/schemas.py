@@ -1,15 +1,17 @@
-from pydantic import BaseModel, Field, field_validator, model_validator, field_serializer
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal, Any
 
-from app.modules.clients.schemas import ClientResponse
-from app.modules.tenant_services.schemas import ServiceResponse
-from app.modules.products.schemas import ProductResponse
-from app.modules.packages.schemas import Package
+from pydantic import BaseModel, Field, field_validator, model_validator, field_serializer
+
 from app.modules.appointments.schemas import AppointmentResponse
 from app.modules.client_packages.schemas import ClientPackageResponse
+from app.modules.clients.schemas import ClientResponse
+from app.modules.daycare.schemas import DaycarePackageResponse
+from app.modules.packages.schemas import Package
 from app.modules.pets.schemas import PetResponse
+from app.modules.products.schemas import ProductResponse
+from app.modules.tenant_services.schemas import ServiceResponse
 from app.utils.timezone import to_brazil_datetime
 
 # Sale Items
@@ -30,6 +32,9 @@ class SaleItemBase(BaseModel):
 class SaleItemCreate(SaleItemBase):
     pet_ids: list[int] | None = None
     client_package_id_to_pay: int | None = None
+    daycare_package_id: int | None = None
+    daycare_start_date: str | None = None
+    daycare_weekdays: list[int] | None = None
 
 class SaleItemResponse(SaleItemBase):
     id: int
@@ -107,6 +112,9 @@ class ComandaItemBase(BaseModel):
     appointment_id: int | None = None
     unit: str = "UN"
     appointment_date: datetime | None = None
+    daycare_package_id: int | None = None
+    daycare_start_date: str | None = None
+    daycare_weekdays: list[int] | None = None
 
 class ComandaItemCreate(ComandaItemBase):
     pass
@@ -224,6 +232,7 @@ class POSStartupResponse(BaseModel):
     products: list[ProductResponse]
     services: list[ServiceResponse]
     packages: list[Package]
+    daycare_packages: list[DaycarePackageResponse] = []
     clients: list[ClientResponse]
     appointments: list[AppointmentResponse]
     pets: list[PetResponse]
