@@ -607,3 +607,41 @@ def test_pos_sale_of_daycare_package_creates_monthly_stays(
     assert stays[0].recurrence_rule.get("weeks_count") == 4
 
 
+def test_list_open_comandas_filters_by_pet_and_client_name(
+    db: Session,
+    tenant_id: int,
+    test_client: Client,
+    test_pet: Pet,
+    test_service: Service,
+    repo: SalesRepository,
+):
+    """Garante que o filtro de comandas em aberto busca tanto pelo nome do cliente quanto pelo nome do pet."""
+    test_pet.name = "BolinhaUnicoPet"
+    db.add(test_pet)
+    db.commit()
+
+    item = ComandaItemCreate(
+        item_type="service",
+        item_id=test_service.id,
+        name=test_service.name,
+        quantity=1.0,
+        unit_price=80.0,
+        subtotal=80.0,
+        pet_ids=[test_pet.id],
+    )
+    comanda = repo.save_open_comanda(
+        db,
+        tenant_id,
+        ComandaSaveRequest(client_id=test_client.id, items=[item]),
+    )
+
+    by_pet, total_pet = repo.list_open_comandas(db, tenant_id, search="BolinhaUnico")
+    assert total_pet >= 1
+    assert any(c.id == comanda.id for c in by_pet)
+
+    by_client, total_client = repo.list_open_comandas(db, tenant_id, search=test_client.name)
+    assert total_client >= 1
+    assert any(c.id == comanda.id for c in by_client)
+
+
+

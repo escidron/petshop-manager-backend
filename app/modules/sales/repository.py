@@ -1,15 +1,22 @@
 from __future__ import annotations
-from datetime import date, datetime, time
+
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import List, Tuple, Optional
-from sqlalchemy.orm import Session, selectinload, joinedload
-from sqlalchemy import desc, func, or_
 
+from sqlalchemy import desc, func, or_
+from sqlalchemy.orm import Session, selectinload, joinedload
+
+from app.modules.appointments.models import (
+    Appointment,
+    AppointmentAuditLog,
+    AppointmentItem,
+    AppointmentItemService,
+)
+from app.modules.clients.models import Client
+from app.modules.pets.models import Pet
 from .models import Sale, SaleItem, SalePayment, Comanda, ComandaItem
 from .schemas import SaleCreate, ComandaSaveRequest
-from app.modules.clients.models import Client
-from app.modules.appointments.models import Appointment, AppointmentItem
-from app.modules.pets.models import Pet
 
 
 def _sale_eager_options():
@@ -250,7 +257,6 @@ class SalesRepository:
                 Comanda.status == "open",
             ).first()
 
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
         removed_appointment_services: list[tuple[int, int, list[int] | None]] = []
 
@@ -403,9 +409,6 @@ class SalesRepository:
         mark it as 'removed' (unbilled) in appointment_item_services and register an audit log,
         preserving history and the pet record while clearing pending payment status.
         """
-        from datetime import datetime, timezone
-        from app.modules.appointments.models import Appointment, AppointmentItem, AppointmentItemService, AppointmentAuditLog
-
         now = datetime.now(timezone.utc)
 
         for apt_id, service_id, pet_ids in removed_items:
@@ -511,7 +514,6 @@ class SalesRepository:
                     for ci in comanda.items
                 )
                 if not has_unpaid_item:
-                    from datetime import datetime, timezone
                     comanda.status = "completed"
                     comanda.updated_at = datetime.now(timezone.utc)
                     db.add(comanda)
@@ -567,6 +569,7 @@ class SalesRepository:
             q = q.filter(
                 or_(
                     Client.name.ilike(search_term),
+                    Client.pets.any(Pet.name.ilike(search_term)),
                     Comanda.notes.ilike(search_term),
                 )
             )
@@ -576,7 +579,6 @@ class SalesRepository:
         return items, total
 
     def delete_comanda(self, db: Session, tenant_id: int, comanda_id: int, user_id: int | None = None) -> bool:
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc)
         comanda = self.get_comanda(db, tenant_id, comanda_id)
         if comanda and comanda.status == "open":
