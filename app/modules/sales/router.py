@@ -1,19 +1,23 @@
 from __future__ import annotations
+
 from datetime import date
-from fastapi import APIRouter, Depends, Request, Query, HTTPException
-from sqlalchemy.orm import Session
 from typing import List, Optional
 
+from fastapi import APIRouter, Depends, Request, Query, HTTPException
+from sqlalchemy.orm import Session
+
 from app.config.database import get_db
+from app.modules.appointments.service import AppointmentService
 from app.modules.auth.dependencies import get_current_tenant, require_active_subscription
+from app.modules.cash_register.service import CashRegisterService
+from app.modules.client_packages.service import ClientPackageService
+from app.modules.clients.service import ClientService
+from app.modules.commissions.schemas import AssignEmployeeRequest
+from app.modules.daycare.service import DaycareService
+from app.modules.packages.service import PackageService
+from app.modules.pets.service import PetService
 from app.modules.products.service import ProductService
 from app.modules.tenant_services.service import ServiceService
-from app.modules.packages.service import PackageService
-from app.modules.clients.service import ClientService
-from app.modules.appointments.service import AppointmentService
-from app.modules.client_packages.service import ClientPackageService
-from app.modules.pets.service import PetService
-
 from .schemas import (
     SaleCreate,
     SaleResponse,
@@ -26,8 +30,6 @@ from .schemas import (
     SaleItemCancelRequest,
 )
 from .service import SalesService
-from app.modules.commissions.schemas import AssignEmployeeRequest
-from app.modules.cash_register.service import CashRegisterService
 
 router = APIRouter(prefix="/sales", tags=["PDV / Vendas"], dependencies=[Depends(get_current_tenant)])
 
@@ -44,6 +46,7 @@ def get_pos_startup(request: Request, db: Session = Depends(get_db)):
         products=ProductService().list_products(db, tenant_id),
         services=ServiceService().list(db, tenant_id),
         packages=PackageService().list_packages(db, tenant_id),
+        daycare_packages=DaycareService().list_packages(db, tenant_id),
         clients=ClientService().list_clients(db, tenant_id),
         appointments=AppointmentService().list_open_invoices(db, tenant_id).get("items", []),
         pets=PetService().list_pets(db, tenant_id),

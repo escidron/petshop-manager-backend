@@ -1,8 +1,18 @@
-import pytest
 from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
 from sqlalchemy.orm import Session
 
+from app.modules.cash_register.models import CashSession
+from app.modules.clients.models import Client
+from app.modules.daycare.schemas import DaycarePackageCreate
+from app.modules.daycare.service import DaycareService
+from app.modules.employees.models import Employee
+from app.modules.pets.models import Pet
+from app.modules.sales.models import Comanda, ComandaItem, Sale
 from app.modules.sales.repository import SalesRepository
+from app.modules.sales.router import get_pos_startup
 from app.modules.sales.schemas import (
     ComandaSaveRequest,
     ComandaItemCreate,
@@ -10,12 +20,7 @@ from app.modules.sales.schemas import (
     SaleItemCreate,
     SalePaymentCreate,
 )
-from app.modules.sales.models import Comanda, ComandaItem, Sale
-from app.modules.clients.models import Client
-from app.modules.pets.models import Pet
 from app.modules.tenant_services.models import Service
-from app.modules.employees.models import Employee
-from app.modules.cash_register.models import CashSession
 
 
 @pytest.fixture
@@ -494,3 +499,40 @@ def test_delete_comanda(
     assert float(comanda.total_amount) == 0.0
     for ci in comanda.items:
         assert ci.status == "removed"
+
+
+def test_pos_startup_includes_daycare_packages_and_preserves_packages(
+    db: Session,
+    tenant_id: int,
+):
+    """Garante que o endpoint /sales/pos-startup retorna os pacotes de creche sem afetar os pacotes de Banho & Tosa."""
+    daycare_service = DaycareService()
+    created_pkg = daycare_service.create_package(
+        db,
+        tenant_id,
+        DaycarePackageCreate(
+            name="Creche Mensal 3x",
+            price_cents=45000,
+            is_monthly=True,
+            frequency=3,
+            is_active=True,
+        ),
+    )
+
+    dummy_request = SimpleNamespace(
+        state=SimpleNamespace(
+            tenant_user=SimpleNamespace(tenant_id=tenant_id)
+        )
+    )
+    startup_resp = get_pos_startup(request=dummy_request, db=db)
+
+    assert hasattr(startup_resp, "packages")
+    assert hasattr(startup_resp, "daycare_packages")
+    daycare_ids = [p.id for p in startup_resp.daycare_packages]
+    assert created_pkg.id in daycare_ids
+    matched = next(p for p in startup_resp.daycare_packages if p.id == created_pkg.id)
+    assert matched.name == "Creche Mensal 3x"
+    assert matched.price_cents == 45000
+    assert matched.is_monthly is True
+    assert matched.frequency == 3
+
