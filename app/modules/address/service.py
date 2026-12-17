@@ -28,4 +28,5 @@ class AddressService:
             "neighborhood": data.get("bairro"),
             "city": data.get("localidade"),
             "state": data.get("uf"),
+            "ibge": data.get("ibge"),
         }
