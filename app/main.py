@@ -22,6 +22,7 @@ import app.modules.client_packages.models
 import app.modules.daycare.models
 from app.modules.daycare.router import router as daycare_router
 import app.modules.financial.models
+import app.modules.fiscal.models
 import app.modules.plans.models
 import app.modules.products.models
 import app.modules.sales.models

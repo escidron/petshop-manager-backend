@@ -6,3 +6,4 @@ class AddressResponse(BaseModel):
     neighborhood: str | None = None
     city: str | None = None
     state: str | None = None
+    ibge: str | None = None

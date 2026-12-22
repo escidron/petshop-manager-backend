@@ -75,6 +75,10 @@ class Product(Base):
         String(20), nullable=True
     )
 
+    origem: Mapped[str | None] = mapped_column(
+        String(2), default="0", server_default="0", nullable=True
+    )
+
     supplier_id: Mapped[int | None] = mapped_column(
         ForeignKey("suppliers.id", ondelete="SET NULL"),
         nullable=True,

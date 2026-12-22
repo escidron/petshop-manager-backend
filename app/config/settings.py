@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     whatsapp_auto_reply_enabled: bool = False
     app_access_token: str = ""
 
+    # Fiscal / NFC-e (Focus NFe & Mock)
+    FISCAL_PROVIDER: str = "mock"  # "mock" | "focus_nfe"
+    FOCUS_NFE_RESELLER_TOKEN: str = ""
+    FOCUS_NFE_WEBHOOK_SECRET: str = ""
+    FISCAL_ENCRYPTION_KEY: str = ""
+    FISCAL_HTTP_TIMEOUT_SECONDS: float = 25.0
+    FISCAL_CRON_SECRET: str = ""
+
     class Config:
         env_file = ".env"
         extra = "ignore"

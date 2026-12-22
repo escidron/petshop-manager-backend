@@ -30,6 +30,7 @@ class ProductBase(BaseModel):
     csosn: Optional[str] = None
     cst_pis: Optional[str] = None
     cst_cofins: Optional[str] = None
+    origem: Optional[str] = "0"
     supplier_id: Optional[int] = None
     
     is_active: bool = True
@@ -82,6 +83,7 @@ class ProductUpdate(BaseModel):
     csosn: Optional[str] = None
     cst_pis: Optional[str] = None
     cst_cofins: Optional[str] = None
+    origem: Optional[str] = None
     supplier_id: Optional[int] = None
     
     is_active: Optional[bool] = None
