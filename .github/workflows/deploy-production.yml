@@ -90,6 +90,11 @@ jobs:
             WHATSAPP_SANDBOX_MODE=False
             WHATSAPP_REMINDER_HOURS_AHEAD=24
             WHATSAPP_AUTO_REPLY_ENABLED=False
+            FISCAL_PROVIDER=focus_nfe
+            FOCUS_NFE_RESELLER_TOKEN=${{ secrets.FOCUS_NFE_RESELLER_TOKEN }}
+            FISCAL_ENCRYPTION_KEY=${{ secrets.FISCAL_ENCRYPTION_KEY }}
+            FOCUS_NFE_WEBHOOK_SECRET=${{ secrets.FOCUS_NFE_WEBHOOK_SECRET }}
+            FISCAL_CRON_SECRET=${{ secrets.FISCAL_CRON_SECRET }}
 
       - name: Clean up old Artifact Registry images
         run: |

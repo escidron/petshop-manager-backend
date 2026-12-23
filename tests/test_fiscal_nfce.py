@@ -17,13 +17,25 @@ from app.modules.fiscal.exceptions import (
     FiscalValidationError,
 )
 from app.modules.fiscal.models import FiscalDocument, FiscalEventLog, TenantFiscalConfig
-from app.modules.fiscal.providers.mock_provider import render_mock_danfe_html
+from app.modules.fiscal.providers.mock_provider import MockFiscalProvider, render_mock_danfe_html
 from app.modules.fiscal.schemas import TenantFiscalConfigUpdate
 from app.modules.fiscal.service import FiscalService
 from app.modules.products.models import Product
 from app.modules.sales.models import Sale, SaleItem, SalePayment
 from app.modules.tenants.models import Tenant
 from app.utils.timezone import get_brazil_today
+
+
+@pytest.fixture(autouse=True)
+def isolate_fiscal_env_and_state(db: Session, tenant_id: int, monkeypatch):
+    """
+    Garante que os testes fiscais nunca chamem a Focus NFe real por causa do .env local
+    e sempre iniciem sem configuração fiscal prévia na transação isolada (com rollback).
+    """
+    monkeypatch.setattr(settings, "FISCAL_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "FOCUS_NFE_RESELLER_TOKEN", "")
+    db.query(TenantFiscalConfig).filter(TenantFiscalConfig.tenant_id == tenant_id).delete()
+    db.flush()
 
 
 def _generate_test_pfx(
@@ -659,4 +671,154 @@ def test_direct_focus_sandbox_token_mode_works_without_reseller_token(
     assert cfg.focus_token_homologacao_masked is not None
     assert cfg.focus_token_homologacao_masked.endswith("1234")
     assert cfg.is_ready_to_emit is True
+
+
+def test_update_config_sync_now_updates_tenant_address_and_allows_omitted_ibge(db, tenant_id):
+    """
+    Garante que o fluxo simplificado:
+    1) Persiste endereço diretamente no Tenant e retorna no GET /fiscal/config;
+    2) Sincroniza com sync_now=True mesmo antes de ativar o switch do PDV;
+    3) Não exige que o dono do petshop digite o código IBGE manualmente.
+    """
+    service = FiscalService(provider=MockFiscalProvider())
+    service.activate_addon(db, tenant_id)
+
+    cfg = service.update_config(
+        db,
+        tenant_id,
+        TenantFiscalConfigUpdate(
+            is_enabled=False,
+            sync_now=True,
+            cnpj="11.222.333/0001-81",
+            razao_social="PETSHOP SIMPLIFICADO LTDA",
+            inscricao_estadual="110042490114",
+            regime_tributario=1,
+            cep="01001-000",
+            street="Praça da Sé",
+            number="100",
+            complement="Loja 1",
+            neighborhood="Sé",
+            city="São Paulo",
+            state="sp",
+        ),
+    )
+
+    assert cfg.focus_company_synced is True
+    assert cfg.cep == "01001000"
+    assert cfg.street == "Praça da Sé"
+    assert cfg.number == "100"
+    assert cfg.complement == "Loja 1"
+    assert cfg.city == "São Paulo"
+    assert cfg.state == "SP"
+
+    # Ativando no PDV sem informar IBGE manual deve ficar pronto para emitir no mock
+    cfg_enabled = service.update_config(
+        db,
+        tenant_id,
+        TenantFiscalConfigUpdate(is_enabled=True),
+    )
+    assert cfg_enabled.is_ready_to_emit is True
+
+    reloaded = service.get_config(db, tenant_id)
+    assert reloaded.street == "Praça da Sé"
+    assert reloaded.cep == "01001000"
+
+
+def test_setup_and_sync_blocks_incomplete_data_before_calling_provider(db, tenant_id):
+    """
+    Garante que o fluxo atômico POST /fiscal/config/sync NÃO cria empresa pela metade
+    na Focus NFe quando faltar IE, endereço, CSC ou Certificado A1 válido, e quando tudo
+    estiver completo sincroniza empresa + certificado e já ativa automaticamente no PDV.
+    """
+    calls: list[str] = []
+
+    class FakeFocusProvider(MockFiscalProvider):
+        provider_name = "focus_nfe"
+
+        def sync_company(self, config, *, csc_token, tenant_address):
+            calls.append("sync_company")
+            return super().sync_company(config, csc_token=csc_token, tenant_address=tenant_address)
+
+        def upload_certificate(self, config, *, pfx_bytes, password):
+            calls.append("upload_certificate")
+            return super().upload_certificate(config, pfx_bytes=pfx_bytes, password=password)
+
+    service = FiscalService(provider=FakeFocusProvider())
+    service.activate_addon(db, tenant_id)
+
+    base_payload = dict(
+        cnpj="11.222.333/0001-81",
+        razao_social="PETSHOP COMPLETO LTDA",
+        inscricao_estadual="110042490114",
+        regime_tributario=1,
+        cep="01001-000",
+        street="Praça da Sé",
+        number="100",
+        neighborhood="Sé",
+        city="São Paulo",
+        state="SP",
+        csc_id="000001",
+        csc_token="CSC-REAL-9999",
+    )
+    valid_pfx = _generate_test_pfx(password="cert-ok-123", days_valid=365)
+
+    # 1. Sem IE -> bloqueia ANTES de chamar provider
+    with pytest.raises(FiscalValidationError) as exc_ie:
+        service.setup_and_sync_config(
+            db,
+            tenant_id,
+            TenantFiscalConfigUpdate(**{**base_payload, "inscricao_estadual": ""}),
+            pfx_bytes=valid_pfx,
+            cert_password="cert-ok-123",
+        )
+    assert exc_ie.value.error_code == "MISSING_IE"
+    assert calls == []
+
+    # 2. Sem CSC -> bloqueia ANTES de chamar provider
+    with pytest.raises(FiscalValidationError) as exc_csc:
+        service.setup_and_sync_config(
+            db,
+            tenant_id,
+            TenantFiscalConfigUpdate(**{**base_payload, "csc_id": "", "csc_token": ""}),
+            pfx_bytes=valid_pfx,
+            cert_password="cert-ok-123",
+        )
+    assert exc_csc.value.error_code == "MISSING_CSC"
+    assert calls == []
+
+    # 3. Sem Certificado A1 -> bloqueia ANTES de chamar provider
+    with pytest.raises(FiscalValidationError) as exc_cert:
+        service.setup_and_sync_config(
+            db,
+            tenant_id,
+            TenantFiscalConfigUpdate(**base_payload),
+        )
+    assert exc_cert.value.error_code == "MISSING_CERTIFICATE"
+    assert calls == []
+
+    # 4. Certificado com senha errada -> bloqueia LOCALMENTE sem criar empresa na Focus
+    with pytest.raises(FiscalValidationError) as exc_pwd:
+        service.setup_and_sync_config(
+            db,
+            tenant_id,
+            TenantFiscalConfigUpdate(**base_payload),
+            pfx_bytes=valid_pfx,
+            cert_password="senha-errada",
+        )
+    assert exc_pwd.value.error_code == "INVALID_CERTIFICATE_PASSWORD"
+    assert calls == []
+
+    # 5. Tudo completo e válido -> sincroniza empresa + sobe .pfx + ativa automaticamente no PDV
+    res = service.setup_and_sync_config(
+        db,
+        tenant_id,
+        TenantFiscalConfigUpdate(**base_payload),
+        pfx_bytes=valid_pfx,
+        cert_password="cert-ok-123",
+    )
+    assert calls == ["sync_company", "upload_certificate"]
+    assert res.focus_company_synced is True
+    assert res.has_certificate is True
+    assert res.is_enabled is True
+    assert res.is_ready_to_emit is True
 

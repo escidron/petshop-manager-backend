@@ -34,6 +34,8 @@ def upgrade() -> None:
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         CREATE INDEX IF NOT EXISTS ix_daycare_packages_tenant_id ON daycare_packages (tenant_id);
+        ALTER TABLE daycare_stays ADD COLUMN IF NOT EXISTS package_id INTEGER REFERENCES daycare_packages(id) ON DELETE SET NULL;
+        CREATE INDEX IF NOT EXISTS ix_daycare_stays_package_id ON daycare_stays (package_id);
     """)
 
 

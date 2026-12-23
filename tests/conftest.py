@@ -19,6 +19,11 @@ def ensure_daycare_test_tables():
         conn.execute(text("ALTER TABLE daycare_modalities ADD COLUMN IF NOT EXISTS sizes JSON;"))
         conn.execute(text("ALTER TABLE daycare_stays ADD COLUMN IF NOT EXISTS recurrence_id VARCHAR(50);"))
         conn.execute(text("ALTER TABLE daycare_stays ADD COLUMN IF NOT EXISTS recurrence_rule JSON;"))
+        conn.execute(
+            text(
+                "ALTER TABLE daycare_stays ADD COLUMN IF NOT EXISTS package_id INTEGER REFERENCES daycare_packages(id) ON DELETE SET NULL;"
+            )
+        )
         conn.commit()
 
 

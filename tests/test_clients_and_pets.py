@@ -36,6 +36,7 @@ from app.modules.waiting_list.models import (
     WaitingListPeriod,
     WaitingListStatus,
 )
+from app.utils.timezone import get_brazil_today
 
 
 @pytest.fixture
@@ -153,7 +154,7 @@ def test_count_new_clients_with_date_range(
     client_service: ClientService,
 ):
     """Testa contagem de novos clientes dentro de um intervalo de datas."""
-    today = date.today()
+    today = get_brazil_today()
     # Cria cliente hoje
     client_service.create_client(
         db, tenant_id,

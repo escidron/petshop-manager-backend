@@ -162,9 +162,9 @@ def validate_tenant_fiscal_ready(
         )
 
     ibge = only_digits(config.codigo_municipio_ibge)
-    if len(ibge) != 7:
+    if ibge and len(ibge) != 7:
         raise FiscalValidationError(
-            "Informe o Código IBGE do município (7 dígitos) nas Configurações Fiscais.",
+            "Código IBGE do município inválido (deve conter 7 dígitos).",
             error_code="INVALID_IBGE",
         )
 
