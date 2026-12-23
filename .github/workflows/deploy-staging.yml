@@ -68,6 +68,11 @@ jobs:
             APP_NAME=Sistema Data Pet
             DEFAULT_FROM_EMAIL=mail-staging@sistemadatapet.com.br
             ADMIN_EMAIL=eduardosanchezcidron@gmail.com
+            FISCAL_PROVIDER=focus_nfe
+            FOCUS_NFE_RESELLER_TOKEN=${{ secrets.FOCUS_NFE_RESELLER_TOKEN }}
+            FISCAL_ENCRYPTION_KEY=${{ secrets.FISCAL_ENCRYPTION_KEY }}
+            FOCUS_NFE_WEBHOOK_SECRET=${{ secrets.FOCUS_NFE_WEBHOOK_SECRET }}
+            FISCAL_CRON_SECRET=${{ secrets.FISCAL_CRON_SECRET }}
 
       - name: Clean up old Artifact Registry images
         run: |
