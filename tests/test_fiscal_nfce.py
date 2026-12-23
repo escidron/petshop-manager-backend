@@ -33,6 +33,7 @@ def isolate_fiscal_env_and_state(db: Session, tenant_id: int, monkeypatch):
     e sempre iniciem sem configuração fiscal prévia na transação isolada (com rollback).
     """
     monkeypatch.setattr(settings, "FISCAL_PROVIDER", "mock")
+    monkeypatch.setattr(settings, "FISCAL_ENVIRONMENT", "homologacao")
     monkeypatch.setattr(settings, "FOCUS_NFE_RESELLER_TOKEN", "")
     db.query(TenantFiscalConfig).filter(TenantFiscalConfig.tenant_id == tenant_id).delete()
     db.flush()
@@ -821,4 +822,29 @@ def test_setup_and_sync_blocks_incomplete_data_before_calling_provider(db, tenan
     assert res.has_certificate is True
     assert res.is_enabled is True
     assert res.is_ready_to_emit is True
+
+
+def test_fiscal_environment_env_var_controls_homologacao_and_producao(db, tenant_id, monkeypatch):
+    """
+    Garante que settings.FISCAL_ENVIRONMENT é a fonte única de verdade:
+    - Em QA/local (FISCAL_ENVIRONMENT=homologacao), sobrescreve até mesmo um banco
+      cujo registro tenha environment='producao' (ex: restore de backup);
+    - Em produção (FISCAL_ENVIRONMENT=producao), usa 'producao' automaticamente.
+    """
+    service = FiscalService(provider=MockFiscalProvider())
+    service.activate_addon(db, tenant_id)
+
+    # Simula registro vindo de produção restaurado em ambiente QA/homologação
+    row = db.query(TenantFiscalConfig).filter(TenantFiscalConfig.tenant_id == tenant_id).one()
+    row.environment = "producao"
+    db.flush()
+
+    monkeypatch.setattr(settings, "FISCAL_ENVIRONMENT", "homologacao")
+    cfg_qa = service.get_config(db, tenant_id)
+    assert cfg_qa.environment == "homologacao"
+
+    # Alternando a chave do servidor para produção
+    monkeypatch.setattr(settings, "FISCAL_ENVIRONMENT", "producao")
+    cfg_prod = service.get_config(db, tenant_id)
+    assert cfg_prod.environment == "producao"
 

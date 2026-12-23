@@ -91,6 +91,7 @@ jobs:
             WHATSAPP_REMINDER_HOURS_AHEAD=24
             WHATSAPP_AUTO_REPLY_ENABLED=False
             FISCAL_PROVIDER=focus_nfe
+            FISCAL_ENVIRONMENT=producao
             FOCUS_NFE_RESELLER_TOKEN=${{ secrets.FOCUS_NFE_RESELLER_TOKEN }}
             FISCAL_ENCRYPTION_KEY=${{ secrets.FISCAL_ENCRYPTION_KEY }}
             FOCUS_NFE_WEBHOOK_SECRET=${{ secrets.FOCUS_NFE_WEBHOOK_SECRET }}

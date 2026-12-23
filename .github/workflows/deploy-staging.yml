@@ -69,6 +69,7 @@ jobs:
             DEFAULT_FROM_EMAIL=mail-staging@sistemadatapet.com.br
             ADMIN_EMAIL=eduardosanchezcidron@gmail.com
             FISCAL_PROVIDER=focus_nfe
+            FISCAL_ENVIRONMENT=homologacao
             FOCUS_NFE_RESELLER_TOKEN=${{ secrets.FOCUS_NFE_RESELLER_TOKEN }}
             FISCAL_ENCRYPTION_KEY=${{ secrets.FISCAL_ENCRYPTION_KEY }}
             FOCUS_NFE_WEBHOOK_SECRET=${{ secrets.FOCUS_NFE_WEBHOOK_SECRET }}
