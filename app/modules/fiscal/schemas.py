@@ -53,6 +53,16 @@ class TenantFiscalConfigUpdate(BaseModel):
     default_cfop: str | None = Field(default=None, max_length=10)
     default_csosn: str | None = Field(default=None, max_length=10)
     default_origem: str | None = Field(default=None, max_length=2)
+    # Endereço da loja (sincronizado diretamente com o cadastro do Tenant)
+    cep: str | None = Field(default=None, max_length=15)
+    street: str | None = Field(default=None, max_length=150)
+    number: str | None = Field(default=None, max_length=20)
+    complement: str | None = Field(default=None, max_length=100)
+    neighborhood: str | None = Field(default=None, max_length=100)
+    city: str | None = Field(default=None, max_length=100)
+    state: str | None = Field(default=None, max_length=2)
+    # Quando True, sincroniza imediatamente a empresa no provedor fiscal
+    sync_now: bool = False
 
 
 class TenantFiscalConfigResponse(BaseModel):
@@ -75,6 +85,14 @@ class TenantFiscalConfigResponse(BaseModel):
     inscricao_estadual: str | None = None
     regime_tributario: int
     codigo_municipio_ibge: str | None = None
+
+    cep: str | None = None
+    street: str | None = None
+    number: str | None = None
+    complement: str | None = None
+    neighborhood: str | None = None
+    city: str | None = None
+    state: str | None = None
 
     csc_id: str | None = None
     csc_token_masked: str | None = None

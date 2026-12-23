@@ -106,6 +106,8 @@ class FocusNFeProvider(FiscalProvider):
             "uf": (tenant_address.get("state") or "").upper(),
             "cep": only_digits(tenant_address.get("cep")),
         }
+        if tenant_address.get("complement"):
+            body["complemento"] = tenant_address["complement"]
 
         if config.csc_id and csc_token:
             if config.environment == "producao":
@@ -127,8 +129,20 @@ class FocusNFeProvider(FiscalProvider):
         try:
             if config.focus_company_id:
                 resp = client.put(f"{base_url}/v2/empresas/{config.focus_company_id}", json=body)
+                if resp.status_code == 404:
+                    # Empresa foi excluída manualmente no painel da Focus NFe -> recria automaticamente
+                    resp = client.post(f"{base_url}/v2/empresas", json=body)
+                    if resp.status_code == 422 and cnpj:
+                        existing_id = self._find_existing_company_id(client, base_url, cnpj)
+                        if existing_id:
+                            resp = client.put(f"{base_url}/v2/empresas/{existing_id}", json=body)
             else:
                 resp = client.post(f"{base_url}/v2/empresas", json=body)
+                if resp.status_code == 422 and cnpj:
+                    # Caso o CNPJ já exista na conta Focus (ex: banco local resetado), reaproveita o cadastro
+                    existing_id = self._find_existing_company_id(client, base_url, cnpj)
+                    if existing_id:
+                        resp = client.put(f"{base_url}/v2/empresas/{existing_id}", json=body)
             data = self._handle_response(resp, operation="sync_company")
             return CompanySyncResult(
                 external_company_id=str(data.get("id") or config.focus_company_id or cnpj),
@@ -472,6 +486,28 @@ class FocusNFeProvider(FiscalProvider):
             raw_request=raw_request,
             raw_response=data,
         )
+
+    @staticmethod
+    def _find_existing_company_id(
+        client: httpx.Client,
+        base_url: str,
+        cnpj: str,
+    ) -> str | None:
+        try:
+            lookup = client.get(f"{base_url}/v2/empresas", params={"cnpj": cnpj})
+            if lookup.status_code != 200:
+                return None
+            payload = lookup.json()
+            if isinstance(payload, list):
+                for item in payload:
+                    if isinstance(item, dict) and only_digits(str(item.get("cnpj") or "")) == cnpj:
+                        if item.get("id"):
+                            return str(item["id"])
+            elif isinstance(payload, dict) and payload.get("id"):
+                return str(payload["id"])
+        except Exception:
+            return None
+        return None
 
     @staticmethod
     def _join_url(base_url: str, path: str | None) -> str | None:

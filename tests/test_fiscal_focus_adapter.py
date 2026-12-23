@@ -267,3 +267,82 @@ def test_telemetry_sanitizes_all_sensitive_fiscal_fields():
     assert clean["arquivo_certificado_base64"] == "[REDACTED]"
     assert clean["nested"]["token_producao"] == "[REDACTED]"
     assert clean["nested"]["safe_field"] == "ok"
+
+
+def test_focus_provider_sync_company_reuses_existing_on_422(monkeypatch):
+    monkeypatch.setattr(settings, "FOCUS_NFE_RESELLER_TOKEN", "reseller_master_tok")
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if request.method == "POST" and request.url.path == "/v2/empresas":
+            return httpx.Response(422, json={"codigo": "erro_validacao", "mensagem": "CNPJ já cadastrado"})
+        if request.method == "GET" and request.url.path == "/v2/empresas":
+            return httpx.Response(200, json=[{"id": 555, "cnpj": "11222333000181"}])
+        if request.method == "PUT" and request.url.path == "/v2/empresas/555":
+            return httpx.Response(
+                200,
+                json={
+                    "id": 555,
+                    "token_homologacao": "tok_hom_555",
+                    "token_producao": "tok_prod_555",
+                    "codigo_municipio": "3550308",
+                },
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = FocusNFeProvider(http_client=client)
+
+    cfg = _sample_config()
+    cfg.focus_company_id = None
+    sync = provider.sync_company(
+        cfg,
+        csc_token="CSC-RAW-123",
+        tenant_address={
+            "street": "Rua A",
+            "number": "10",
+            "complement": "Sala 2",
+            "city": "São Paulo",
+            "state": "SP",
+            "cep": "01001000",
+        },
+    )
+    assert sync.external_company_id == "555"
+    assert sync.token_homologacao == "tok_hom_555"
+    assert any(m == "PUT" and "/v2/empresas/555" in u for m, u in calls)
+
+
+def test_focus_provider_sync_company_recreates_when_deleted_externally_404(monkeypatch):
+    monkeypatch.setattr(settings, "FOCUS_NFE_RESELLER_TOKEN", "reseller_master_tok")
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if request.method == "PUT" and request.url.path == "/v2/empresas/old_id":
+            return httpx.Response(404, json={"codigo": "nao_encontrado", "mensagem": "Empresa não encontrada"})
+        if request.method == "POST" and request.url.path == "/v2/empresas":
+            return httpx.Response(
+                201,
+                json={
+                    "id": 777,
+                    "token_homologacao": "tok_hom_777",
+                    "token_producao": "tok_prod_777",
+                },
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = FocusNFeProvider(http_client=client)
+
+    cfg = _sample_config()
+    cfg.focus_company_id = "old_id"
+    sync = provider.sync_company(
+        cfg,
+        csc_token="CSC-RAW-123",
+        tenant_address={"street": "Rua A", "number": "10", "city": "São Paulo", "state": "SP", "cep": "01001000"},
+    )
+    assert sync.external_company_id == "777"
+    assert sync.token_homologacao == "tok_hom_777"
+    assert calls[0][0] == "PUT"
+    assert calls[1][0] == "POST"

@@ -1,5 +1,6 @@
 from datetime import date
 import hmac
+import json
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -116,6 +117,41 @@ def update_fiscal_config(
     tenant_id = request.state.tenant_user.tenant_id
     try:
         return FiscalService().update_config(db, tenant_id, data)
+    except FiscalError as exc:
+        _raise_http(exc)
+
+
+@router.post(
+    "/config/sync",
+    response_model=TenantFiscalConfigResponse,
+    dependencies=[Depends(require_owner), Depends(require_active_subscription)],
+)
+async def setup_and_sync_fiscal_config(
+    request: Request,
+    payload: str = Form(...),
+    certificate_file: UploadFile | None = File(default=None),
+    certificate_password: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+):
+    tenant_id = request.state.tenant_user.tenant_id
+    try:
+        parsed_payload = json.loads(payload)
+        data = TenantFiscalConfigUpdate.model_validate(parsed_payload)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"message": f"Dados fiscais inválidos: {exc}", "error_code": "INVALID_PAYLOAD"},
+        ) from exc
+
+    pfx_bytes = await certificate_file.read() if certificate_file is not None else None
+    try:
+        return FiscalService().setup_and_sync_config(
+            db,
+            tenant_id,
+            data,
+            pfx_bytes=pfx_bytes or None,
+            cert_password=certificate_password,
+        )
     except FiscalError as exc:
         _raise_http(exc)
 
