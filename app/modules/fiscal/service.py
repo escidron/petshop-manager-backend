@@ -52,20 +52,20 @@ from app.modules.fiscal.validator import (
     validate_tenant_fiscal_ready,
 )
 
-# CatÃ¡logo de pacotes do mÃ³dulo Fiscal (atualmente R$ 0,00 / incluso; alterar price_cents para monetizar no futuro)
+# Catálogo de pacotes do módulo Fiscal (atualmente R$ 0,00 / incluso; alterar price_cents para monetizar no futuro)
 FISCAL_ADDON_CATALOG: dict[str, FiscalAddonPackageInfo] = {
     "nfce_starter": FiscalAddonPackageInfo(
         id="nfce_starter",
         name="Cupom Fiscal (NFC-e)",
-        description="EmissÃ£o oficial de NFC-e (Modelo 65) integrada ao PDV para vendas de produtos, com impressÃ£o tÃ©rmica 80mm e cancelamento.",
+        description="Emissão oficial de NFC-e (Modelo 65) integrada ao PDV para vendas de produtos, com impressão térmica 80mm e cancelamento.",
         price_cents=0,
-        period="/mÃªs",
+        period="/mês",
         is_free_tier=True,
         features=[
-            "EmissÃ£o oficial de NFC-e (Modelo 65) para produtos",
+            "Emissão oficial de NFC-e (Modelo 65) para produtos",
             "CPF na nota opcional direto no PDV",
-            "Rateio automÃ¡tico em vendas mistas (serviÃ§os + produtos)",
-            "ImpressÃ£o de DANFE tÃ©rmico 80mm com QR Code",
+            "Rateio automático em vendas mistas (serviços + produtos)",
+            "Impressão de DANFE térmico 80mm com QR Code",
             "Cancelamento e reenvio em caso de instabilidade da SEFAZ",
         ],
     ),
@@ -81,6 +81,15 @@ class FiscalService:
         self.repository = FiscalRepository()
         self._provider_override = provider
 
+    def resolve_environment(self) -> str:
+        """
+        Fonte única de verdade do ambiente SEFAZ controlada pelo servidor (.env / CI):
+        - "producao" apenas quando FISCAL_ENVIRONMENT=producao
+        - "homologacao" em qualquer outro caso (local, staging/QA, testes)
+        """
+        raw = (settings.FISCAL_ENVIRONMENT or "").strip().lower()
+        return "producao" if raw == "producao" else "homologacao"
+
     def resolve_provider(self, config: TenantFiscalConfig | None = None) -> FiscalProvider:
         if self._provider_override is not None:
             return self._provider_override
@@ -93,7 +102,7 @@ class FiscalService:
             return FocusNFeProvider()
         return MockFiscalProvider()
 
-    # â”€â”€â”€ Add-on Package (valor zero por padrÃ£o, igual modelo WhatsApp) â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Add-on Package (valor zero por padrão, igual modelo WhatsApp) ────────
 
     def get_addon_catalog(self) -> list[FiscalAddonPackageInfo]:
         return list(FISCAL_ADDON_CATALOG.values())
@@ -119,7 +128,7 @@ class FiscalService:
         pkg = FISCAL_ADDON_CATALOG.get(package_id)
         if not pkg:
             raise FiscalValidationError(
-                f"Pacote fiscal '{package_id}' nÃ£o encontrado.",
+                f"Pacote fiscal '{package_id}' não encontrado.",
                 error_code="INVALID_FISCAL_PACKAGE",
             )
 
@@ -169,210 +178,12 @@ class FiscalService:
         db.commit()
         return self.get_addon_status(db, tenant_id)
 
-    # â”€â”€â”€ ConfiguraÃ§Ã£o Fiscal do Tenant â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Configuração Fiscal do Tenant ────────────────────────────────────────
 
     def get_config(self, db: Session, tenant_id: int) -> TenantFiscalConfigResponse:
         config = self.repository.get_or_create_config(db, tenant_id)
+        config.environment = self.resolve_environment()
         tenant = self.repository.get_tenant(db, tenant_id)
-        db.commit()
-        db.refresh(config)
-        return self._serialize_config(config, tenant=tenant)
-
-    def setup_and_sync_config(
-        self,
-        db: Session,
-        tenant_id: int,
-        data: TenantFiscalConfigUpdate,
-        *,
-        pfx_bytes: bytes | None = None,
-        cert_password: str | None = None,
-    ) -> TenantFiscalConfigResponse:
-        """
-        Fluxo atômico de configuração e sincronização do Cupom Fiscal (NFC-e):
-        1. Valida TODOS os campos obrigatórios (CNPJ, Razão Social, IE, Endereço, CSC e Certificado A1)
-           ANTES de qualquer chamada externa ao provedor fiscal;
-        2. Valida senha e validade do arquivo .pfx localmente antes de criar/atualizar na Focus NFe;
-        3. Sincroniza empresa, envia o certificado (quando fornecido) e ativa automaticamente
-           a emissão no PDV (is_enabled=True).
-        """
-        config = self.repository.get_or_create_config(db, tenant_id)
-        tenant = self.repository.get_tenant(db, tenant_id)
-
-        if config.addon_status != "active":
-            raise FiscalValidationError(
-                "Ative o módulo Cupom Fiscal (NFC-e) antes de sincronizar os dados.",
-                error_code="FISCAL_ADDON_INACTIVE",
-            )
-
-        provider = self.resolve_provider(config)
-        is_mock = provider.provider_name == "mock"
-
-        # ─── 1. Validação estrita de todos os campos obrigatórios ANTES de chamar a Focus NFe ───
-        clean_cnpj = only_digits(data.cnpj if data.cnpj is not None else config.cnpj)[:14]
-        if len(clean_cnpj) != 14 or (not is_mock and not is_valid_cnpj(clean_cnpj)):
-            raise FiscalValidationError(
-                "Informe um CNPJ válido (14 dígitos) antes de sincronizar.",
-                error_code="INVALID_TENANT_CNPJ",
-            )
-
-        clean_razao = (data.razao_social if data.razao_social is not None else (config.razao_social or "")).strip()
-        if not clean_razao:
-            raise FiscalValidationError(
-                "Informe a Razão Social da empresa antes de sincronizar.",
-                error_code="MISSING_RAZAO_SOCIAL",
-            )
-
-        clean_ie = only_digits(
-            data.inscricao_estadual if data.inscricao_estadual is not None else config.inscricao_estadual
-        )[:30]
-        if not clean_ie:
-            raise FiscalValidationError(
-                "Informe a Inscrição Estadual (IE) — ela é obrigatória pela SEFAZ para emitir NFC-e.",
-                error_code="MISSING_IE",
-            )
-
-        # Endereço completo (prioriza o enviado; faz fallback para o endereço atual do Tenant)
-        eff_cep = only_digits(data.cep if data.cep is not None else (tenant.cep if tenant else None))[:8]
-        eff_street = (data.street if data.street is not None else (tenant.street if tenant else None) or "").strip()
-        eff_number = (data.number if data.number is not None else (tenant.number if tenant else None) or "").strip()
-        eff_complement = (
-            data.complement if data.complement is not None else (tenant.complement if tenant else None) or ""
-        ).strip()
-        eff_neighborhood = (
-            data.neighborhood if data.neighborhood is not None else (tenant.neighborhood if tenant else None) or ""
-        ).strip()
-        eff_city = (data.city if data.city is not None else (tenant.city if tenant else None) or "").strip()
-        eff_state = (data.state if data.state is not None else (tenant.state if tenant else None) or "").strip().upper()[:2]
-
-        if len(eff_cep) != 8 or not eff_street or not eff_number or not eff_neighborhood or not eff_city or len(eff_state) != 2:
-            raise FiscalValidationError(
-                "Preencha o endereço completo da loja (CEP, rua, número, bairro, cidade e UF) antes de sincronizar.",
-                error_code="MISSING_TENANT_ADDRESS",
-            )
-
-        # CSC (ID + Token novo ou já salvo)
-        eff_csc_id = (data.csc_id if data.csc_id is not None else (config.csc_id or "")).strip()
-        raw_csc_token = (data.csc_token or "").strip()
-        existing_csc_token = decrypt_secret(config.csc_token_encrypted)
-        eff_csc_token = raw_csc_token or existing_csc_token or ""
-
-        if not is_mock and (not eff_csc_id or not eff_csc_token):
-            raise FiscalValidationError(
-                "Informe o ID do CSC e o Código CSC fornecidos pelo contador/SEFAZ antes de sincronizar.",
-                error_code="MISSING_CSC",
-            )
-
-        # Certificado Digital A1 (.pfx) — valida senha e expiração LOCALMENTE antes de tocar na Focus NFe
-        cert_meta = None
-        if pfx_bytes:
-            if not (cert_password or "").strip():
-                raise FiscalValidationError(
-                    "Informe a senha do Certificado Digital A1 (.pfx).",
-                    error_code="MISSING_CERTIFICATE_PASSWORD",
-                )
-            cert_meta = inspect_pfx_certificate(pfx_bytes, cert_password.strip())
-            if cert_meta.is_expired:
-                raise FiscalValidationError(
-                    f"O certificado digital enviado venceu em {cert_meta.expires_at.strftime('%d/%m/%Y')}. Utilize um certificado A1 válido.",
-                    error_code="CERTIFICATE_EXPIRED",
-                )
-        elif not is_mock:
-            if not config.certificate_uploaded_at:
-                raise FiscalValidationError(
-                    "Selecione o arquivo do Certificado Digital A1 (.pfx) e digite a senha antes de sincronizar.",
-                    error_code="MISSING_CERTIFICATE",
-                )
-            if config.certificate_expires_at:
-                exp = config.certificate_expires_at
-                if exp.tzinfo is None:
-                    exp = exp.replace(tzinfo=timezone.utc)
-                if exp <= datetime.now(timezone.utc):
-                    raise FiscalValidationError(
-                        "Seu Certificado Digital A1 está vencido. Envie um certificado renovado para sincronizar.",
-                        error_code="CERTIFICATE_EXPIRED",
-                    )
-
-        # ─── 2. Aplica os dados no Tenant e no TenantFiscalConfig (ainda sem commit) ───
-        if tenant:
-            tenant.cep = eff_cep
-            tenant.street = eff_street
-            tenant.number = eff_number
-            tenant.complement = eff_complement or None
-            tenant.neighborhood = eff_neighborhood
-            tenant.city = eff_city
-            tenant.state = eff_state
-
-        config.cnpj = clean_cnpj
-        config.razao_social = clean_razao
-        if data.nome_fantasia is not None:
-            config.nome_fantasia = data.nome_fantasia.strip() or None
-        config.inscricao_estadual = clean_ie
-        if data.regime_tributario is not None:
-            config.regime_tributario = data.regime_tributario
-        if data.codigo_municipio_ibge is not None:
-            clean_ibge = only_digits(data.codigo_municipio_ibge)[:7]
-            if len(clean_ibge) == 7:
-                config.codigo_municipio_ibge = clean_ibge
-        config.csc_id = eff_csc_id or None
-        if raw_csc_token:
-            config.csc_token_encrypted = encrypt_secret(raw_csc_token)
-        if data.nfce_serie is not None:
-            config.nfce_serie = data.nfce_serie
-        if data.nfce_next_number is not None:
-            config.nfce_next_number = data.nfce_next_number
-        if data.default_cfop is not None:
-            config.default_cfop = only_digits(data.default_cfop)[:4] or "5102"
-        if data.default_csosn is not None:
-            config.default_csosn = only_digits(data.default_csosn)[:4] or "102"
-        if data.default_origem is not None:
-            config.default_origem = only_digits(data.default_origem)[:1] or "0"
-        if data.auto_emit_on_sale is not None:
-            config.auto_emit_on_sale = data.auto_emit_on_sale
-
-        # ─── 3. Tudo validado -> sincroniza na Focus NFe e envia o .pfx ───
-        address_dict = {
-            "street": eff_street,
-            "number": eff_number,
-            "complement": eff_complement or None,
-            "neighborhood": eff_neighborhood,
-            "city": eff_city,
-            "state": eff_state,
-            "cep": eff_cep,
-        }
-        try:
-            sync_res = provider.sync_company(
-                config,
-                csc_token=eff_csc_token or None,
-                tenant_address=address_dict,
-            )
-            config.focus_company_id = sync_res.external_company_id
-            if sync_res.token_homologacao:
-                config.focus_token_homologacao_encrypted = encrypt_secret(sync_res.token_homologacao)
-            if sync_res.token_producao:
-                config.focus_token_producao_encrypted = encrypt_secret(sync_res.token_producao)
-            raw_ibge = only_digits(str((sync_res.raw_response or {}).get("codigo_municipio") or ""))
-            if len(raw_ibge) == 7 and not config.codigo_municipio_ibge:
-                config.codigo_municipio_ibge = raw_ibge
-
-            if pfx_bytes and cert_meta is not None:
-                provider.upload_certificate(config, pfx_bytes=pfx_bytes, password=cert_password.strip())
-                config.certificate_subject = cert_meta.subject
-                config.certificate_uploaded_at = datetime.now(timezone.utc)
-                config.certificate_expires_at = cert_meta.expires_at
-        except Exception as exc:
-            report_fiscal_error(
-                exc,
-                tenant_id=tenant_id,
-                provider=provider.provider_name,
-                environment=config.environment,
-                operation="setup_and_sync_config",
-            )
-            db.rollback()
-            raise
-
-        # Sincronização concluída com todos os requisitos válidos -> ativa automaticamente no PDV
-        config.is_enabled = True
-
         db.commit()
         db.refresh(config)
         return self._serialize_config(config, tenant=tenant)
@@ -388,7 +199,7 @@ class FiscalService:
 
         if data.is_enabled is True and config.addon_status != "active":
             raise FiscalValidationError(
-                "Ative primeiro o pacote Cupom Fiscal (NFC-e) em Assinatura antes de habilitar a emissÃ£o.",
+                "Ative primeiro o pacote Cupom Fiscal (NFC-e) em Assinatura antes de habilitar a emissão.",
                 error_code="FISCAL_ADDON_INACTIVE",
             )
 
@@ -397,7 +208,7 @@ class FiscalService:
         raw_focus_hom_token = update_fields.pop("focus_token_homologacao", None)
         sync_now = bool(update_fields.pop("sync_now", False))
 
-        # Campos de endereÃ§o pertencem ao cadastro da loja (Tenant)
+        # Campos de endereço pertencem ao cadastro da loja (Tenant)
         address_fields = {}
         for addr_key in ("cep", "street", "number", "complement", "neighborhood", "city", "state"):
             if addr_key in update_fields:
@@ -499,205 +310,6 @@ class FiscalService:
         cert_password: str | None = None,
     ) -> TenantFiscalConfigResponse:
         """
-        Fluxo atÃ´mico de configuraÃ§Ã£o e sincronizaÃ§Ã£o do Cupom Fiscal (NFC-e):
-        1. Valida TODOS os campos obrigatÃ³rios (CNPJ, RazÃ£o Social, IE, EndereÃ§o, CSC e Certificado A1)
-           ANTES de qualquer chamada externa ao provedor fiscal;
-        2. Valida senha e validade do arquivo .pfx localmente antes de criar/atualizar na Focus NFe;
-        3. Sincroniza empresa, envia o certificado (quando fornecido) e ativa automaticamente
-           a emissÃ£o no PDV (is_enabled=True).
-        """
-        config = self.repository.get_or_create_config(db, tenant_id)
-        tenant = self.repository.get_tenant(db, tenant_id)
-
-        if config.addon_status != "active":
-            raise FiscalValidationError(
-                "Ative o mÃ³dulo Cupom Fiscal (NFC-e) antes de sincronizar os dados.",
-                error_code="FISCAL_ADDON_INACTIVE",
-            )
-
-        provider = self.resolve_provider(config)
-        is_mock = provider.provider_name == "mock"
-
-        # â”€â”€â”€ 1. ValidaÃ§Ã£o estrita de todos os campos obrigatÃ³rios ANTES de chamar a Focus NFe â”€â”€â”€
-        clean_cnpj = only_digits(data.cnpj if data.cnpj is not None else config.cnpj)[:14]
-        if len(clean_cnpj) != 14 or (not is_mock and not is_valid_cnpj(clean_cnpj)):
-            raise FiscalValidationError(
-                "Informe um CNPJ vÃ¡lido (14 dÃ­gitos) antes de sincronizar.",
-                error_code="INVALID_TENANT_CNPJ",
-            )
-
-        clean_razao = (data.razao_social if data.razao_social is not None else (config.razao_social or "")).strip()
-        if not clean_razao:
-            raise FiscalValidationError(
-                "Informe a RazÃ£o Social da empresa antes de sincronizar.",
-                error_code="MISSING_RAZAO_SOCIAL",
-            )
-
-        clean_ie = only_digits(
-            data.inscricao_estadual if data.inscricao_estadual is not None else config.inscricao_estadual
-        )[:30]
-        if not clean_ie:
-            raise FiscalValidationError(
-                "Informe a InscriÃ§Ã£o Estadual (IE) â€” ela Ã© obrigatÃ³ria pela SEFAZ para emitir NFC-e.",
-                error_code="MISSING_IE",
-            )
-
-        # EndereÃ§o completo (prioriza o enviado; faz fallback para o endereÃ§o atual do Tenant)
-        eff_cep = only_digits(data.cep if data.cep is not None else (tenant.cep if tenant else None))[:8]
-        eff_street = (data.street if data.street is not None else (tenant.street if tenant else None) or "").strip()
-        eff_number = (data.number if data.number is not None else (tenant.number if tenant else None) or "").strip()
-        eff_complement = (
-            data.complement if data.complement is not None else (tenant.complement if tenant else None) or ""
-        ).strip()
-        eff_neighborhood = (
-            data.neighborhood if data.neighborhood is not None else (tenant.neighborhood if tenant else None) or ""
-        ).strip()
-        eff_city = (data.city if data.city is not None else (tenant.city if tenant else None) or "").strip()
-        eff_state = (data.state if data.state is not None else (tenant.state if tenant else None) or "").strip().upper()[:2]
-
-        if len(eff_cep) != 8 or not eff_street or not eff_number or not eff_neighborhood or not eff_city or len(eff_state) != 2:
-            raise FiscalValidationError(
-                "Preencha o endereÃ§o completo da loja (CEP, rua, nÃºmero, bairro, cidade e UF) antes de sincronizar.",
-                error_code="MISSING_TENANT_ADDRESS",
-            )
-
-        # CSC (ID + Token novo ou jÃ¡ salvo)
-        eff_csc_id = (data.csc_id if data.csc_id is not None else (config.csc_id or "")).strip()
-        raw_csc_token = (data.csc_token or "").strip()
-        existing_csc_token = decrypt_secret(config.csc_token_encrypted)
-        eff_csc_token = raw_csc_token or existing_csc_token or ""
-
-        if not is_mock and (not eff_csc_id or not eff_csc_token):
-            raise FiscalValidationError(
-                "Informe o ID do CSC e o CÃ³digo CSC fornecidos pelo contador/SEFAZ antes de sincronizar.",
-                error_code="MISSING_CSC",
-            )
-
-        # Certificado Digital A1 (.pfx) â€” valida senha e expiraÃ§Ã£o LOCALMENTE antes de tocar na Focus NFe
-        cert_meta = None
-        if pfx_bytes:
-            if not (cert_password or "").strip():
-                raise FiscalValidationError(
-                    "Informe a senha do Certificado Digital A1 (.pfx).",
-                    error_code="MISSING_CERTIFICATE_PASSWORD",
-                )
-            cert_meta = inspect_pfx_certificate(pfx_bytes, cert_password.strip())
-            if cert_meta.is_expired:
-                raise FiscalValidationError(
-                    f"O certificado digital enviado venceu em {cert_meta.expires_at.strftime('%d/%m/%Y')}. Utilize um certificado A1 vÃ¡lido.",
-                    error_code="CERTIFICATE_EXPIRED",
-                )
-        elif not is_mock:
-            if not config.certificate_uploaded_at:
-                raise FiscalValidationError(
-                    "Selecione o arquivo do Certificado Digital A1 (.pfx) e digite a senha antes de sincronizar.",
-                    error_code="MISSING_CERTIFICATE",
-                )
-            if config.certificate_expires_at:
-                exp = config.certificate_expires_at
-                if exp.tzinfo is None:
-                    exp = exp.replace(tzinfo=timezone.utc)
-                if exp <= datetime.now(timezone.utc):
-                    raise FiscalValidationError(
-                        "Seu Certificado Digital A1 estÃ¡ vencido. Envie um certificado renovado para sincronizar.",
-                        error_code="CERTIFICATE_EXPIRED",
-                    )
-
-        # â”€â”€â”€ 2. Aplica os dados no Tenant e no TenantFiscalConfig (ainda sem commit) â”€â”€â”€
-        if tenant:
-            tenant.cep = eff_cep
-            tenant.street = eff_street
-            tenant.number = eff_number
-            tenant.complement = eff_complement or None
-            tenant.neighborhood = eff_neighborhood
-            tenant.city = eff_city
-            tenant.state = eff_state
-
-        config.cnpj = clean_cnpj
-        config.razao_social = clean_razao
-        if data.nome_fantasia is not None:
-            config.nome_fantasia = data.nome_fantasia.strip() or None
-        config.inscricao_estadual = clean_ie
-        if data.regime_tributario is not None:
-            config.regime_tributario = data.regime_tributario
-        if data.codigo_municipio_ibge is not None:
-            clean_ibge = only_digits(data.codigo_municipio_ibge)[:7]
-            if len(clean_ibge) == 7:
-                config.codigo_municipio_ibge = clean_ibge
-        config.csc_id = eff_csc_id or None
-        if raw_csc_token:
-            config.csc_token_encrypted = encrypt_secret(raw_csc_token)
-        if data.nfce_serie is not None:
-            config.nfce_serie = data.nfce_serie
-        if data.nfce_next_number is not None:
-            config.nfce_next_number = data.nfce_next_number
-        if data.default_cfop is not None:
-            config.default_cfop = only_digits(data.default_cfop)[:4] or "5102"
-        if data.default_csosn is not None:
-            config.default_csosn = only_digits(data.default_csosn)[:4] or "102"
-        if data.default_origem is not None:
-            config.default_origem = only_digits(data.default_origem)[:1] or "0"
-        if data.auto_emit_on_sale is not None:
-            config.auto_emit_on_sale = data.auto_emit_on_sale
-
-        # â”€â”€â”€ 3. Tudo validado -> sincroniza na Focus NFe e envia o .pfx â”€â”€â”€
-        address_dict = {
-            "street": eff_street,
-            "number": eff_number,
-            "complement": eff_complement or None,
-            "neighborhood": eff_neighborhood,
-            "city": eff_city,
-            "state": eff_state,
-            "cep": eff_cep,
-        }
-        try:
-            sync_res = provider.sync_company(
-                config,
-                csc_token=eff_csc_token or None,
-                tenant_address=address_dict,
-            )
-            config.focus_company_id = sync_res.external_company_id
-            if sync_res.token_homologacao:
-                config.focus_token_homologacao_encrypted = encrypt_secret(sync_res.token_homologacao)
-            if sync_res.token_producao:
-                config.focus_token_producao_encrypted = encrypt_secret(sync_res.token_producao)
-            raw_ibge = only_digits(str((sync_res.raw_response or {}).get("codigo_municipio") or ""))
-            if len(raw_ibge) == 7 and not config.codigo_municipio_ibge:
-                config.codigo_municipio_ibge = raw_ibge
-
-            if pfx_bytes and cert_meta is not None:
-                provider.upload_certificate(config, pfx_bytes=pfx_bytes, password=cert_password.strip())
-                config.certificate_subject = cert_meta.subject
-                config.certificate_uploaded_at = datetime.now(timezone.utc)
-                config.certificate_expires_at = cert_meta.expires_at
-        except Exception as exc:
-            report_fiscal_error(
-                exc,
-                tenant_id=tenant_id,
-                provider=provider.provider_name,
-                environment=config.environment,
-                operation="setup_and_sync_config",
-            )
-            db.rollback()
-            raise
-
-        # SincronizaÃ§Ã£o concluÃ­da com todos os requisitos vÃ¡lidos -> ativa automaticamente no PDV
-        config.is_enabled = True
-
-        db.commit()
-        db.refresh(config)
-        return self._serialize_config(config, tenant=tenant)
-
-    def setup_and_sync_config(
-        self,
-        db: Session,
-        tenant_id: int,
-        data: TenantFiscalConfigUpdate,
-        *,
-        pfx_bytes: bytes | None = None,
-        cert_password: str | None = None,
-    ) -> TenantFiscalConfigResponse:
-        """
         Fluxo atômico de configuração e sincronização do Cupom Fiscal (NFC-e):
         1. Valida TODOS os campos obrigatórios (CNPJ, Razão Social, IE, Endereço, CSC e Certificado A1)
            ANTES de qualquer chamada externa ao provedor fiscal;
@@ -813,6 +425,7 @@ class FiscalService:
             tenant.state = eff_state
 
         config.cnpj = clean_cnpj
+        config.environment = self.resolve_environment()
         config.razao_social = clean_razao
         if data.nome_fantasia is not None:
             config.nome_fantasia = data.nome_fantasia.strip() or None
@@ -898,14 +511,14 @@ class FiscalService:
         config = self.repository.get_or_create_config(db, tenant_id)
         if config.addon_status != "active":
             raise FiscalValidationError(
-                "Ative o mÃ³dulo Cupom Fiscal (NFC-e) antes de enviar o certificado digital.",
+                "Ative o módulo Cupom Fiscal (NFC-e) antes de enviar o certificado digital.",
                 error_code="FISCAL_ADDON_INACTIVE",
             )
 
         meta = inspect_pfx_certificate(pfx_bytes, password)
         if meta.is_expired:
             raise FiscalValidationError(
-                f"O certificado digital enviado venceu em {meta.expires_at.strftime('%d/%m/%Y')}. Utilize um certificado A1 vÃ¡lido.",
+                f"O certificado digital enviado venceu em {meta.expires_at.strftime('%d/%m/%Y')}. Utilize um certificado A1 válido.",
                 error_code="CERTIFICATE_EXPIRED",
             )
 
@@ -941,7 +554,7 @@ class FiscalService:
             synced_with_provider=synced,
         )
 
-    # â”€â”€â”€ EmissÃ£o de NFC-e (Desacoplada da Venda, Idempotente, com Fallback) â”€â”€â”€
+    # ─── Emissão de NFC-e (Desacoplada da Venda, Idempotente, com Fallback) ───
 
     def emit_nfce_for_sale(
         self,
@@ -953,23 +566,25 @@ class FiscalService:
     ) -> FiscalDocumentResponse:
         sale = self.repository.get_sale_for_update(db, tenant_id, sale_id)
         if not sale:
-            raise FiscalNotFoundError("Venda nÃ£o encontrada.")
+            raise FiscalNotFoundError("Venda não encontrada.")
 
         existing = self.repository.get_active_document_for_sale(db, tenant_id, sale_id)
         if existing:
             if existing.status == "authorized":
                 return self._serialize_document(existing)
             raise FiscalConflictError(
-                f"JÃ¡ existe um cupom fiscal em andamento ({existing.status}) para esta venda.",
+                f"Já existe um cupom fiscal em andamento ({existing.status}) para esta venda.",
                 error_code="FISCAL_DOCUMENT_ALREADY_ACTIVE",
                 details={"fiscal_document_id": existing.id, "status": existing.status},
             )
 
         config = self.repository.get_config(db, tenant_id)
+        env = self.resolve_environment()
+        if config:
+            config.environment = env
         provider = self.resolve_provider(config)
-        env = config.environment if config else "homologacao"
 
-        # Auto-preenche CPF do cliente se nÃ£o foi passado explicitamente
+        # Auto-preenche CPF do cliente se não foi passado explicitamente
         effective_cpf = customer_cpf
         if not effective_cpf and sale.client and sale.client.document:
             effective_cpf = sale.client.document
@@ -1055,7 +670,7 @@ class FiscalService:
     ) -> FiscalDocumentResponse:
         company_token = self._get_company_token(config)
         add_fiscal_breadcrumb(
-            "Disparando emissÃ£o de NFC-e",
+            "Disparando emissão de NFC-e",
             operation="emit_nfce",
             provider=provider.provider_name,
             data={"ref": doc.ref, "sale_id": doc.sale_id},
@@ -1142,7 +757,7 @@ class FiscalService:
             doc.status = "error"
             doc.error_code = exc.error_code
             doc.error_message = exc.message
-            doc.next_retry_at = None  # NÃ£o faz retry automÃ¡tico em falha de autenticaÃ§Ã£o
+            doc.next_retry_at = None  # Não faz retry automático em falha de autenticação
             self.repository.add_event(
                 db,
                 document_id=doc.id,
@@ -1168,7 +783,7 @@ class FiscalService:
         except Exception as exc:
             doc.status = "error"
             doc.error_code = "UNEXPECTED_FISCAL_ERROR"
-            doc.error_message = "Erro inesperado ao emitir o cupom fiscal. Nossa equipe foi notificada e vocÃª pode tentar novamente."
+            doc.error_message = "Erro inesperado ao emitir o cupom fiscal. Nossa equipe foi notificada e você pode tentar novamente."
             doc.next_retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
             self.repository.add_event(
                 db,
@@ -1192,7 +807,7 @@ class FiscalService:
             )
             return self._serialize_document(doc)
 
-    # â”€â”€â”€ Retry / ReconciliaÃ§Ã£o â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Retry / Reconciliação ────────────────────────────────────────────────
 
     def retry_document(
         self,
@@ -1209,12 +824,14 @@ class FiscalService:
         if doc.status == "authorized":
             return self._serialize_document(doc)
         if doc.status == "cancelled":
-            raise FiscalValidationError("NÃ£o Ã© possÃ­vel reenviar um cupom jÃ¡ cancelado.")
+            raise FiscalValidationError("Não é possível reenviar um cupom já cancelado.")
 
         config = self.repository.get_config(db, tenant_id)
+        if config:
+            config.environment = self.resolve_environment()
         provider = self.resolve_provider(config)
 
-        # Se estava em processing/error, primeiro tenta reconciliar por ref (idempotÃªncia!)
+        # Se estava em processing/error, primeiro tenta reconciliar por ref (idempotência!)
         if doc.status in ("processing", "error") and config:
             doc.attempt_count += 1
             try:
@@ -1253,10 +870,10 @@ class FiscalService:
                 )
                 return self._serialize_document(doc)
             except Exception:
-                # Se nÃ£o encontrou no provedor ou estava rejeitado, cai para nova tentativa limpa abaixo
+                # Se não encontrou no provedor ou estava rejeitado, cai para nova tentativa limpa abaixo
                 pass
 
-        # Para documentos rejeitados (ex.: usuÃ¡rio corrigiu NCM), cria uma nova tentativa limpa com novo ref
+        # Para documentos rejeitados (ex.: usuário corrigiu NCM), cria uma nova tentativa limpa com novo ref
         effective_cpf = customer_cpf if customer_cpf is not None else doc.customer_cpf
         return self.emit_nfce_for_sale(
             db,
@@ -1339,7 +956,7 @@ class FiscalService:
             errors=errors,
         )
 
-    # â”€â”€â”€ Cancelamento de NFC-e â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Cancelamento de NFC-e ────────────────────────────────────────────────
 
     def cancel_document(
         self,
@@ -1365,7 +982,7 @@ class FiscalService:
         clean_reason = (reason or "").strip()
         if len(clean_reason) < 15:
             raise FiscalValidationError(
-                "A justificativa de cancelamento da NFC-e deve ter no mÃ­nimo 15 caracteres (exigÃªncia da SEFAZ).",
+                "A justificativa de cancelamento da NFC-e deve ter no mínimo 15 caracteres (exigência da SEFAZ).",
                 error_code="CANCEL_REASON_TOO_SHORT",
             )
 
@@ -1376,14 +993,14 @@ class FiscalService:
             elapsed = datetime.now(timezone.utc) - auth_dt
             if elapsed > timedelta(minutes=CANCEL_WINDOW_MINUTES):
                 raise FiscalValidationError(
-                    f"Prazo de cancelamento da NFC-e excedido ({CANCEL_WINDOW_MINUTES} minutos apÃ³s a autorizaÃ§Ã£o). "
-                    "Para estornar apÃ³s este prazo, emita uma nota de devoluÃ§Ã£o.",
+                    f"Prazo de cancelamento da NFC-e excedido ({CANCEL_WINDOW_MINUTES} minutos após a autorização). "
+                    "Para estornar após este prazo, emita uma nota de devolução.",
                     error_code="CANCEL_WINDOW_EXCEEDED",
                 )
 
         config = self.repository.get_config(db, tenant_id)
         if not config:
-            raise FiscalValidationError("ConfiguraÃ§Ã£o fiscal do tenant nÃ£o encontrada.")
+            raise FiscalValidationError("Configuração fiscal do tenant não encontrada.")
 
         provider = self.resolve_provider(config)
         self.repository.add_event(
@@ -1434,7 +1051,7 @@ class FiscalService:
             )
             raise
 
-    # â”€â”€â”€ Webhook AssÃ­ncrono Focus NFe â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Webhook Assíncrono Focus NFe ─────────────────────────────────────────
 
     def handle_focus_webhook(
         self,
@@ -1446,7 +1063,7 @@ class FiscalService:
         expected_secret = (settings.FOCUS_NFE_WEBHOOK_SECRET or "").strip()
         if expected_secret:
             if not provided_secret or not hmac.compare_digest(provided_secret, expected_secret):
-                raise FiscalAuthError("Assinatura/segredo do webhook Focus NFe invÃ¡lido.")
+                raise FiscalAuthError("Assinatura/segredo do webhook Focus NFe inválido.")
 
         ref = str(payload.get("ref") or "").strip()
         if not ref:
@@ -1508,7 +1125,7 @@ class FiscalService:
         db.commit()
         return {"status": "processed", "document_id": doc.id, "document_status": doc.status}
 
-    # â”€â”€â”€ Consultas e SerializaÃ§Ã£o â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    # ─── Consultas e Serialização ─────────────────────────────────────────────
 
     def list_documents(
         self,
@@ -1641,7 +1258,7 @@ class FiscalService:
         except FiscalValidationError as exc:
             missing.append(exc.message)
 
-        # PrÃ©-preenche CNPJ e RazÃ£o Social a partir do cadastro da loja se ainda vazios
+        # Pré-preenche CNPJ e Razão Social a partir do cadastro da loja se ainda vazios
         tenant_doc = only_digits(tenant.document) if tenant and tenant.document else ""
         effective_cnpj = config.cnpj or (tenant_doc if len(tenant_doc) == 14 else None)
         effective_razao = config.razao_social or (tenant.name if tenant else None)

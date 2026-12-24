@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 
     # Fiscal / NFC-e (Focus NFe & Mock)
     FISCAL_PROVIDER: str = "mock"  # "mock" | "focus_nfe"
+    FISCAL_ENVIRONMENT: str = "homologacao"  # "homologacao" | "producao"
     FOCUS_NFE_RESELLER_TOKEN: str = ""
     FOCUS_NFE_WEBHOOK_SECRET: str = ""
     FISCAL_ENCRYPTION_KEY: str = ""

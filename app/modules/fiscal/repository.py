@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, selectinload
 
+from app.config.settings import settings
 from app.modules.fiscal.models import (
     FiscalDocument,
     FiscalEventLog,
@@ -31,8 +32,14 @@ class FiscalRepository:
             return config
 
         tenant = self.get_tenant(db, tenant_id)
+        env = (
+            "producao"
+            if (settings.FISCAL_ENVIRONMENT or "").strip().lower() == "producao"
+            else "homologacao"
+        )
         config = TenantFiscalConfig(
             tenant_id=tenant_id,
+            environment=env,
             cnpj=tenant.document if tenant else None,
             razao_social=tenant.name if tenant else None,
             nome_fantasia=tenant.name if tenant else None,
